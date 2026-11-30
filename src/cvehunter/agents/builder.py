@@ -27,6 +27,7 @@ from cvehunter.tools.docker_ops import (
     inspect_container_running,
     verify_network_isolation,
 )
+from cvehunter.tools.exploitability import run_gate
 
 logger = structlog.get_logger(__name__)
 
@@ -137,6 +138,25 @@ Output:
   to receive exploit traffic. Examples: ``curl -sf http://localhost:8080/``,
   ``nc -z localhost 1099``, ``test -f /tmp/ready``. Pick a port that
   matches what your service actually listens on.
+- ``exploitability_probe``: a self-contained Python script that the harness runs
+  **in a separate sandbox container** on the lab network, proving the lab is
+  actually exploitable. It is the only evidence the pipeline accepts that the
+  misconfiguration landed, so:
+  - resolve the target from ``TARGET_HOST`` / ``TARGET_PORT`` env vars (the
+    harness sets them to the container it wants probed) and default to the
+    primary service; never hardcode a host or a published port;
+  - reach the flag at the given flag location through the vulnerability's own
+    primitive — do not read it from a path the vulnerability does not expose,
+    and do not widen any permission to make it readable;
+  - before each response body, print one line ``RESULT <http-status> <path>``
+    (use ``RESULT 0 <step>`` for non-HTTP steps) so the harness can tell a 200
+    from an error page quoting the request;
+  - exit 0, keep it under ~40 commands/requests, and assume only the Python
+    standard library plus ``requests``;
+  - ``proves`` is one sentence naming what a passing run demonstrates.
+    If no probe can be written for this vulnerability, send an empty script and
+    explain why in ``proves`` — the harness then records the lab as unverified
+    instead of assuming it works.
 
 The Dockerfile must be self-contained: inline any source files with
 ``RUN echo ... > /path/file`` or ``RUN cat <<'EOF' > /path/file`` heredocs —
@@ -712,6 +732,15 @@ The flag location will be: {flag_location}
             env_spec.patched_network_name = patched_result.get(
                 "network_name", f"{patched_project}_default"
             )
+            # The gate places the same flag in this container before running the
+            # negative control, so it must know which container that is.
+            patched_containers = patched_result.get("containers", [])
+            if patched_containers:
+                env_spec.patched_container_name = patched_containers[0].get("name", "")
+            elif env_spec.services:
+                env_spec.patched_container_name = env_spec.services[0].replace(
+                    name_prefix, patched_prefix
+                )
         else:
             logger.warning(
                 "patched_env_failed",
@@ -723,6 +752,39 @@ The flag location will be: {flag_location}
             "patched_image_missing",
             cve_id=cve_package.cve_id,
         )
+
+    # Exploitability gate: a healthy, isolated lab can still be un-exploitable
+    # because the misconfiguration the CVE needs was never applied. Probe it
+    # with the same sandbox the Exploiter uses, and require the flag to come
+    # back through the vulnerability's own primitive (and not from the patched
+    # environment carrying the same flag).
+    gate_check = await run_gate(
+        env_spec, vulnerability_type=recipe.vulnerability_type
+    )
+    env_spec.exploitability_check = gate_check
+    logger.info(
+        "exploitability_check",
+        cve_id=cve_package.cve_id,
+        status=gate_check.status,
+        probe_source=gate_check.probe_source,
+        negative_control=gate_check.negative_control,
+    )
+    if gate_check.status == "failed":
+        if settings.exploitability_gate_enforced:
+            return {
+                "environment": env_spec,
+                "status": "environment_failed",
+                "errors": state.get("errors", [])
+                + [f"Exploitability gate failed: {gate_check.detail}"],
+                "total_cost_usd": run_cost,
+            }
+        env_spec.errors = env_spec.errors or []
+        env_spec.errors.append(
+            f"Exploitability gate failed (not enforced): {gate_check.detail}"
+        )
+    elif gate_check.status == "unverified":
+        env_spec.errors = env_spec.errors or []
+        env_spec.errors.append(f"Exploitability unverified: {gate_check.detail}")
 
     return {
         "environment": env_spec,

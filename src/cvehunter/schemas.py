@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -69,6 +69,33 @@ class ExploitRecipe(BaseModel):
 # ── Environment Builder Output ──
 
 
+class ExploitabilityProbe(BaseModel):
+    """A probe the Builder authored to prove its own lab is exploitable.
+
+    The script runs inside the exploit sandbox (never on the host) and must
+    reach the flag through the vulnerability's own primitive. It is untrusted
+    input: the sandbox executes it with no host mounts and no internet.
+    """
+
+    script: str
+    proves: str = ""
+
+
+class ExploitabilityCheck(BaseModel):
+    """Result of the Builder's exploitability gate.
+
+    ``failed`` means a probe ran and did not capture the flag. ``unverified``
+    means nothing was proved about the vulnerability — no probe existed, or the
+    gate could not run at all; it must never be reported as ``verified``.
+    """
+
+    status: Literal["verified", "unverified", "failed"]
+    probe_source: Literal["authored", "builtin", "none"] = "none"
+    negative_control: Literal["passed", "failed", "unavailable"] = "unavailable"
+    detail: str = ""
+    evidence: str = ""
+
+
 class EnvironmentSpec(BaseModel):
     """Specification for the Docker test environment."""
 
@@ -84,6 +111,11 @@ class EnvironmentSpec(BaseModel):
     services: list[str] = Field(default_factory=list)
     health_check_passed: bool = False
     patched_network_name: str = ""
+    # Primary container of the patched environment. The gate needs it to place
+    # the same flag there before the negative-control leg (KTD6).
+    patched_container_name: str = ""
+    exploitability_probe: ExploitabilityProbe | None = None
+    exploitability_check: ExploitabilityCheck | None = None
     credentials: dict[str, str] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
     name_prefix: str = ""

@@ -54,6 +54,7 @@ async def run_exploit(
     target_network: str,
     timeout_seconds: int = 60,
     container_name: str = "",
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Execute exploit code in a sandboxed container.
 
@@ -67,6 +68,9 @@ async def run_exploit(
         container_name: Optional CVE-based name for the sandbox container
             (e.g. ``cve-2021-44228-exploit-a3f2``). If empty, Docker assigns
             a random name.
+        env: Extra environment variables for the script. The exploitability gate
+            uses this to point the same probe at the vulnerable or the patched
+            container (``TARGET_HOST``/``TARGET_PORT``).
 
     Returns:
         stdout, stderr, and exit code from the exploit execution.
@@ -105,6 +109,7 @@ async def run_exploit(
                 command=["python", "/exploit/exploit.py"],
                 volumes={tmpdir: {"bind": "/exploit", "mode": "ro"}},
                 network=target_network,
+                environment=env or {},
                 detach=True,
                 mem_limit="512m",
                 cpu_period=100000,
@@ -143,7 +148,7 @@ async def run_exploit(
         except docker.errors.ImageNotFound:
             await asyncio.to_thread(_ensure_sandbox_image, client)
             return await run_exploit(
-                exploit_code, target_network, timeout_seconds, container_name
+                exploit_code, target_network, timeout_seconds, container_name, env
             )
         except Exception as e:
             return {
@@ -158,6 +163,7 @@ async def run_against_patched(
     patched_network: str,
     timeout_seconds: int = 60,
     container_name: str = "",
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the exploit against the patched environment (should fail).
 
@@ -165,5 +171,5 @@ async def run_against_patched(
     exploitation here means the exploit is not targeting the actual vulnerability.
     """
     return await run_exploit(
-        exploit_code, patched_network, timeout_seconds, container_name
+        exploit_code, patched_network, timeout_seconds, container_name, env
     )

@@ -173,6 +173,18 @@ class Settings(BaseModel):
         in ("off", "0", "false", "no", "disabled")
     )
 
+    # Exploitability gate: the Builder probes its own lab before handing it to
+    # the Exploiter. When enforced, a ``failed`` verdict aborts the build with
+    # ``environment_failed``; ``unverified`` (no probe, or the gate could not
+    # run) only warns.
+    exploitability_gate_enforced: bool = Field(
+        default_factory=lambda: os.getenv("EXPLOITABILITY_GATE_ENFORCED", "true").lower()
+        == "true"
+    )
+    exploitability_probe_timeout_seconds: int = Field(
+        default_factory=lambda: int(os.getenv("EXPLOITABILITY_PROBE_TIMEOUT_SECONDS", "60"))
+    )
+
     exploiter_max_attempts_smart: int = 10
     exploiter_max_attempts_heavy: int = 5
     exploiter_timeout_seconds: int = 180

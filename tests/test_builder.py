@@ -13,7 +13,11 @@ from cvehunter.agents.builder import (
     run_builder,
 )
 from cvehunter.config import settings
-from cvehunter.schemas import EnvironmentSpec
+from cvehunter.schemas import (
+    EnvironmentSpec,
+    ExploitabilityCheck,
+    ExploitabilityProbe,
+)
 
 
 def _env_spec_from_llm() -> EnvironmentSpec:
@@ -362,3 +366,159 @@ class TestReadinessProbe:
         from cvehunter.agents.builder import _derive_health_check_command
 
         assert _derive_health_check_command("services:\n  web:\n    image: x\n") == ""
+
+
+class TestExploitabilityGate:
+    """The builder must hand the exploiter a lab it has proved exploitable."""
+
+    def _setup(self, mock_structured_llm, gate_check, *, patched=True):
+        env_spec = _env_spec_from_llm()
+        if not patched:
+            env_spec.patched_image = ""
+        env_spec.exploitability_probe = ExploitabilityProbe(
+            script="print('probe')", proves="reads the flag"
+        )
+        compose_result = {
+            "project_name": "cvehunter-cve_2021_44228",
+            "status": "running",
+            "containers": [{"name": "cve-2021-44228-abc-web"}],
+            "network_name": "cvehunter-cve_2021_44228_vuln-net",
+        }
+        patched_result = {
+            "project_name": "cvehunter-cve_2021_44228-patched",
+            "network_name": "cvehunter-cve_2021_44228-patched_vuln-net",
+            "containers": [{"name": "cve-2021-44228-patched-abc-web"}],
+        }
+        compose_side_effect = (
+            [compose_result, patched_result] if patched else [compose_result]
+        )
+        isolation_ok = {
+            "network": "test",
+            "internal": True,
+            "probe_passed": True,
+            "status": "isolated",
+        }
+        gate_mock = AsyncMock(return_value=gate_check)
+        ctx = patch.multiple(
+            "cvehunter.agents.builder",
+            get_model=MagicMock(return_value=mock_structured_llm(env_spec)),
+            check_cost_limits=MagicMock(return_value=None),
+            compose_up=MagicMock(ainvoke=AsyncMock(side_effect=compose_side_effect)),
+            insert_flag=MagicMock(ainvoke=AsyncMock(return_value={"status": "inserted"})),
+            health_check=MagicMock(ainvoke=AsyncMock(return_value={"healthy": True})),
+            verify_network_isolation=AsyncMock(return_value=isolation_ok),
+            inspect_container_running=AsyncMock(return_value=True),
+            run_gate=gate_mock,
+        )
+        return ctx, gate_mock
+
+    async def test_verified_records_check_and_proceeds(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm
+    ):
+        check = ExploitabilityCheck(
+            status="verified", probe_source="authored", negative_control="passed"
+        )
+        ctx, gate_mock = self._setup(mock_structured_llm, check)
+        with ctx:
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert result["status"] == "environment_ready"
+        assert result["environment"].exploitability_check is check
+        # The gate receives the recipe's vulnerability type so file-read
+        # families can fall back to the built-in probe.
+        assert gate_mock.call_args.kwargs["vulnerability_type"] == "rce"
+
+    async def test_failed_blocks_when_enforced(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "exploitability_gate_enforced", True)
+        check = ExploitabilityCheck(
+            status="failed",
+            probe_source="builtin",
+            detail="probe ran but could not read the flag",
+        )
+        ctx, _ = self._setup(mock_structured_llm, check)
+        with ctx:
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert result["status"] == "environment_failed"
+        assert any("Exploitability gate failed" in e for e in result["errors"])
+
+    async def test_failed_only_warns_when_not_enforced(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "exploitability_gate_enforced", False)
+        check = ExploitabilityCheck(
+            status="failed", probe_source="builtin", detail="probe missed"
+        )
+        ctx, _ = self._setup(mock_structured_llm, check)
+        with ctx:
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert result["status"] == "environment_ready"
+        assert any("not enforced" in e for e in result["environment"].errors)
+
+    async def test_unverified_warns(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm
+    ):
+        check = ExploitabilityCheck(
+            status="unverified", probe_source="none", detail="no probe available"
+        )
+        ctx, _ = self._setup(mock_structured_llm, check)
+        with ctx:
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert result["status"] == "environment_ready"
+        assert any(
+            "Exploitability unverified" in e for e in result["environment"].errors
+        )
+
+    async def test_patched_container_is_recorded_before_the_gate(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm
+    ):
+        check = ExploitabilityCheck(status="verified", probe_source="authored")
+        ctx, gate_mock = self._setup(mock_structured_llm, check)
+        with ctx:
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert result["status"] == "environment_ready"
+        spec_seen = gate_mock.call_args.args[0]
+        assert spec_seen.patched_container_name == "cve-2021-44228-patched-abc-web"
+        assert spec_seen.patched_network_name == "cvehunter-cve_2021_44228-patched_vuln-net"
+
+    async def test_gate_skipped_when_patched_env_absent(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm
+    ):
+        check = ExploitabilityCheck(
+            status="verified", probe_source="authored", negative_control="unavailable"
+        )
+        ctx, gate_mock = self._setup(mock_structured_llm, check, patched=False)
+        with ctx:
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert result["status"] == "environment_ready"
+        assert gate_mock.call_args.args[0].patched_network_name == ""
