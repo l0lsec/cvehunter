@@ -32,3 +32,22 @@ root commit 用 `diff-tree --root -p`。补了 3 条本地仓库测试（`tests/
 `CVEHUNTER_DASHBOARD_PASSWORD` 优先级高于 API key。
 处置：测试里显式把 `dashboard_password` 置空；新写的 config 测试也要先把
 相关 env 变量显式 set，因为 `load_dotenv()` 不覆盖已存在的 env。
+
+### 补丁环境从来没被打过补丁（负向对照是空的）
+现象：`insert_flag` 只写进 vulnerable 容器，patched 容器里没有 flag；而
+`exploiter.py` 的 `fails_on_patched = flag not in patched_stdout` 因此在有 patched
+网络时**恒为 true**，`judge.py` 拿它当"漏洞专用性"证据。
+另一层：compose 用 `build:` 时版本写在 Dockerfile 的 `FROM` 上，只替换 compose 里的
+`image:` 字符串是空操作 → "patched" 项目重新构建的还是同版本镜像。
+处置：`EnvironmentSpec.patched_project_name/patched_container_name`；
+`_ensure_control_flag` 在跑对照前把同一个 flag 写进 patched 容器（写不进就记
+`unavailable`，绝不记 `passed`）；builder 对 `build:` 的 compose 重写 Dockerfile 的
+`FROM`，两者都没得替换时直接不建对照环境。
+教训：**任何"对照组"都要先证明它被武装过**，否则 `passed` 是伪证。
+
+### 探针的判定规则要覆盖非 HTTP 步骤
+现象：Builder prompt 让模型用 `RESULT 0 <step>` 标注 shell 类步骤，但捕获规则只认
+HTTP 200 → rce 类靶机一律判 `failed`，默认强制下直接被拦死。
+处置：完成态 = HTTP 2xx 或 `RESULT 0`；连不上用 `RESULT ERR` 表示"没查到"，落
+`unverified` 而不是 `failed`；对照组没连上不算通过。
+教训：**"没查到"和"查到了没结果"必须分开**，否则一次网络抖动就是一次误杀。
