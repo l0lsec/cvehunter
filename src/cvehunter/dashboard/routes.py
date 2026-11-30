@@ -7,13 +7,14 @@ import json
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from cvehunter.api import run_service
 from cvehunter.api.database import get_run, list_runs
 from cvehunter.api.run_service import RunServiceError
+from cvehunter.dashboard.auth import require_dashboard_auth
 from cvehunter.graph_viz import primitives_to_mermaid
 from cvehunter.llm_status import build_report
 from cvehunter.pipeline import CANONICAL_STAGES, checkpoint_db_path
@@ -129,7 +130,11 @@ def _progress_context(run: dict, live: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_dashboard_router(templates: Jinja2Templates) -> APIRouter:
-    router = APIRouter(prefix="/dashboard", default_response_class=HTMLResponse)
+    router = APIRouter(
+        prefix="/dashboard",
+        dependencies=[Depends(require_dashboard_auth)],
+        default_response_class=HTMLResponse,
+    )
 
     @router.get("/")
     async def dashboard_index(request: Request) -> HTMLResponse:

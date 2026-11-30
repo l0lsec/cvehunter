@@ -4,6 +4,11 @@ VENV := .venv
 PYTHON := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
+# Loopback by default: the dashboard can launch runs and spend API credit.
+# Bind wider only deliberately with `make serve HOST=0.0.0.0`.
+HOST ?= 127.0.0.1
+PORT ?= 8000
+
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -29,8 +34,8 @@ check: lint typecheck test ## Run lint, typecheck, and tests
 run: ## Run pipeline for a CVE (usage: make run CVE=CVE-2024-12345)
 	$(PYTHON) -m cvehunter.cli run $(CVE)
 
-serve: ## Start the API server with auto-reload
-	$(PYTHON) -m uvicorn cvehunter.api.main:app --reload --host 0.0.0.0 --port 8000
+serve: ## Start the API server on loopback (HOST=0.0.0.0 to expose deliberately)
+	$(PYTHON) -m uvicorn cvehunter.api.main:app --reload --host $(HOST) --port $(PORT)
 
 benchmark: ## Run the benchmark suite
 	$(PYTHON) -m cvehunter.benchmark

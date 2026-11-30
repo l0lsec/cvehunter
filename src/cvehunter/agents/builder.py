@@ -187,9 +187,24 @@ Vulnerability-activation rules:
       ``CMD`` / ``ENTRYPOINT`` so the classic Log4Shell attack vector works.
     * Similarly, ``com.sun.jndi.rmi.object.trustURLCodebase=true`` may be
       needed for RMI-based JNDI attacks.
+    * Apache httpd 2.4.49/2.4.50 path traversal (CVE-2021-41773 /
+      CVE-2021-42013): the stock ``httpd:2.4.49`` image ships
+      ``<Directory />\n    Require all denied\n</Directory>``, so every
+      ``.%2e/`` traversal target outside an alias returns **403** and the lab
+      is NOT exploitable. The deployments that CVE-2021-41773 actually
+      affects use ``<Directory />\n    AllowOverride none\n    Require all
+      granted\n</Directory>``. Emit that root block (overwrite/patch
+      ``conf/httpd.conf`` or the ``conf/extra/*`` include) AND keep the alias
+      directories granted, so traversal reaches ``/etc/passwd`` and the flag.
+      Do not leave the default root deny in place.
   In general, verify that the code path from user input to the vulnerable
   function actually uses the vulnerable library version and is not shadowed
   by a framework's own adapter or shim.
+- The flag path below is fixed by the harness; it is written into the
+  container after the build. Your config MUST make that path readable via the
+  vulnerability's own primitive (traversal / RCE / injection). Never relocate
+  the flag to a path the vulnerability cannot reach, and never widen access
+  to it with anything other than the misconfiguration the CVE itself implies.
 """
 
 FLAG_PLACEMENT = {

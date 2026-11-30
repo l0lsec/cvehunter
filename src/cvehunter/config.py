@@ -63,6 +63,19 @@ MODELS: dict[ModelTier, ModelConfig] = {
     ),
 }
 
+# Per-tier model-name override via ``<TIER>_MODEL_NAME`` env vars. Needed when
+# ``ANTHROPIC_BASE_URL`` points at a gateway that serves different model IDs
+# (e.g. a local proxy exposing deepseek/* behind the Anthropic Messages API).
+def apply_model_name_overrides(models: dict[ModelTier, ModelConfig]) -> None:
+    """Rewrite ``models`` in place from ``<TIER>_MODEL_NAME`` env vars."""
+    for tier, config in list(models.items()):
+        override = os.getenv(f"{tier.value.upper()}_MODEL_NAME", "").strip()
+        if override:
+            models[tier] = config.model_copy(update={"model_name": override})
+
+
+apply_model_name_overrides(MODELS)
+
 # Anthropic-only researcher-swarm rotation (Sonnet ↔ Opus). The swarm's value
 # comes from its four role-diverse sub-agents, not cross-provider diversity.
 ROTATION_TIERS: list[ModelTier] = [ModelTier.SMART, ModelTier.HEAVY]
@@ -91,6 +104,9 @@ class Settings(BaseModel):
     """Global application settings."""
 
     anthropic_api_key: str = Field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", ""))
+    # Optional endpoint override: any Anthropic-Messages-API-compatible gateway
+    # (local LLM proxy, Bedrock-style relay, etc). Empty = api.anthropic.com.
+    anthropic_base_url: str = Field(default_factory=lambda: os.getenv("ANTHROPIC_BASE_URL", ""))
     deepseek_api_key: str = Field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY", ""))
     openai_api_key: str = Field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
     google_api_key: str = Field(default_factory=lambda: os.getenv("GOOGLE_API_KEY", ""))
@@ -143,6 +159,19 @@ class Settings(BaseModel):
         ]
     )
     api_key: str = Field(default_factory=lambda: os.getenv("CVEHUNTER_API_KEY", ""))
+
+    # Dashboard credential. Falls back to CVEHUNTER_API_KEY, then to a random
+    # per-process password printed at startup. See dashboard/auth.py.
+    dashboard_password: str = Field(
+        default_factory=lambda: os.getenv("CVEHUNTER_DASHBOARD_PASSWORD", "")
+    )
+    dashboard_user: str = Field(
+        default_factory=lambda: os.getenv("CVEHUNTER_DASHBOARD_USER", "cvehunter")
+    )
+    dashboard_auth_disabled: bool = Field(
+        default_factory=lambda: os.getenv("CVEHUNTER_DASHBOARD_AUTH", "on").strip().lower()
+        in ("off", "0", "false", "no", "disabled")
+    )
 
     exploiter_max_attempts_smart: int = 10
     exploiter_max_attempts_heavy: int = 5

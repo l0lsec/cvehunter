@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import structlog
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -17,12 +18,36 @@ from cvehunter.api.errors import ErrorCode, ErrorResponse
 from cvehunter.api.routes import router
 from cvehunter.config import settings
 
+logger = structlog.get_logger(__name__)
+
 _DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboard"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    from cvehunter.dashboard.auth import auth_status
+
     await init_db()
+    status = auth_status()
+    if not status["protected"]:
+        logger.warning(
+            "dashboard_auth_disabled",
+            hint="CVEHUNTER_DASHBOARD_AUTH=off: anyone who can reach this port "
+            "can launch runs and spend API credit",
+        )
+    elif status["source"] == "generated":
+        logger.warning(
+            "dashboard_password_generated",
+            user=settings.dashboard_user,
+            password=status["password"],
+            hint="set CVEHUNTER_DASHBOARD_PASSWORD to choose your own",
+        )
+    else:
+        logger.info(
+            "dashboard_auth_enabled",
+            user=settings.dashboard_user,
+            source=status["source"],
+        )
     yield
 
 

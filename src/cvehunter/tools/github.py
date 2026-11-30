@@ -15,6 +15,23 @@ from cvehunter.tools import tool_failure, tool_success
 GITHUB_API_BASE = "https://api.github.com"
 
 
+def _http_error(prefix: str, exc: httpx.HTTPStatusError) -> dict:
+    """Build a tool_failure that carries GitHub's own error reason.
+
+    GitHub explains 4xx/5xx responses in the body (e.g. 422 -> "No commit found
+    for SHA"). Surfacing that text lets the agent correct itself instead of
+    retrying the same bad request.
+    """
+    detail = ""
+    try:
+        body = (exc.response.text or "").strip()
+    except Exception:  # pragma: no cover - defensive
+        body = ""
+    if body:
+        detail = f" ({body[:200]})"
+    return tool_failure(f"{prefix} HTTP error: {exc.response.status_code}{detail}")
+
+
 def _github_headers() -> dict[str, str]:
     headers = {"Accept": "application/vnd.github.v3+json"}
     if settings.github_token:
@@ -59,7 +76,7 @@ async def search_github_commits(query: str) -> dict:
             return tool_success({"commits": commits, "total_count": data.get("total_count", 0)})
 
         except httpx.HTTPStatusError as e:
-            return tool_failure(f"GitHub API HTTP error: {e.response.status_code}")
+            return _http_error("GitHub API", e)
         except Exception as e:
             return tool_failure(f"GitHub API error: {str(e)}")
 
@@ -112,6 +129,6 @@ async def get_commit_diff(repo: str, sha: str) -> dict:
             })
 
         except httpx.HTTPStatusError as e:
-            return tool_failure(f"GitHub API HTTP error: {e.response.status_code}")
+            return _http_error("GitHub API", e)
         except Exception as e:
             return tool_failure(f"GitHub API error: {str(e)}")

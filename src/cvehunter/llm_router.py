@@ -51,9 +51,14 @@ def _build_model(
     for this model"), so it is omitted for the Anthropic branch.
     """
     if model_config.provider == "anthropic":
+        # ``base_url`` is only passed when overridden: leaving it None keeps the
+        # SDK default (api.anthropic.com) and avoids a spurious trailing-slash
+        # path mismatch on the default endpoint.
+        base_url = settings.anthropic_base_url or None
         return ChatAnthropic(
             model=model_config.model_name,
             api_key=settings.anthropic_api_key,
+            base_url=base_url,
             max_tokens=8192,
         )
     elif model_config.provider == "deepseek":

@@ -15,6 +15,27 @@ _CLONE_TIMEOUT = 60
 _MAX_DIFF_LENGTH = 10000
 
 
+async def _git(*args: str, timeout: float = _CLONE_TIMEOUT) -> tuple[int, bytes, bytes]:
+    """Run one git command; returns (returncode, stdout, stderr)."""
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    return proc.returncode or 0, stdout, stderr
+
+
+async def _diff_for_commit(tmpdir: str, commit_sha: str) -> tuple[int, bytes, bytes]:
+    """Diff ``commit_sha`` against its parent (or against the empty tree if root)."""
+    code, out, err = await _git("-C", tmpdir, "diff", f"{commit_sha}~1", commit_sha, timeout=30)
+    if code == 0:
+        return code, out, err
+    # Root commit (no parent): diff against the empty tree instead.
+    return await _git("-C", tmpdir, "diff-tree", "--root", "-p", commit_sha, timeout=30)
+
+
 @tool
 async def git_clone_and_diff(repo_url: str, commit_sha: str) -> dict:
     """Clone a git repository and extract the diff for a specific commit.
@@ -30,35 +51,41 @@ async def git_clone_and_diff(repo_url: str, commit_sha: str) -> dict:
         return tool_failure(f"URL not in allowed domains: {repo_url}")
 
     tmpdir = tempfile.mkdtemp(prefix="cvehunter-git-")
+    clone_dir: str | None = None
     try:
-        clone_proc = await asyncio.create_subprocess_exec(
-            "git", "clone", "--depth", "50", "--single-branch", repo_url, tmpdir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        # Fetch just the target commit and its parent. A shallow clone of the
+        # default branch is not enough: fix commits are usually NOT on the
+        # default branch tip, so ``<sha>~1`` resolved to nothing ("ambiguous
+        # argument") and the tool reported a bogus failure.
+        await _git("init", "--quiet", tmpdir)
+        await _git("-C", tmpdir, "remote", "add", "origin", repo_url)
+        code, _, fetch_err = await _git(
+            "-C", tmpdir, "fetch", "--depth", "2", "--no-tags", "origin", commit_sha
         )
-        _, clone_stderr = await asyncio.wait_for(
-            clone_proc.communicate(), timeout=_CLONE_TIMEOUT
-        )
-        if clone_proc.returncode != 0:
-            return tool_failure(f"git clone failed: {clone_stderr.decode()[:2000]}")
+        if code != 0:
+            # Hosts that refuse ``fetch <sha>`` (or servers with
+            # uploadpack.allowReachableSHA1InWant off) fall back to a deeper
+            # single-branch clone of the default branch. This needs its own
+            # empty directory: ``git clone`` refuses a populated target.
+            clone_dir = tempfile.mkdtemp(prefix="cvehunter-git-clone-")
+            shutil.rmtree(clone_dir, ignore_errors=True)
+            code, _, clone_err = await _git(
+                "clone", "--depth", "50", "--single-branch", repo_url, clone_dir
+            )
+            if code != 0:
+                return tool_failure(
+                    f"git clone failed: {clone_err.decode()[:2000]} "
+                    f"(fetch by sha also failed: {fetch_err.decode()[:500]})"
+                )
+            tmpdir, clone_dir = clone_dir, tmpdir
 
-        diff_proc = await asyncio.create_subprocess_exec(
-            "git", "-C", tmpdir, "diff", f"{commit_sha}~1..{commit_sha}",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        diff_stdout, diff_stderr = await asyncio.wait_for(
-            diff_proc.communicate(), timeout=30
-        )
-        if diff_proc.returncode != 0:
+        code, diff_stdout, diff_stderr = await _diff_for_commit(tmpdir, commit_sha)
+        if code != 0:
             return tool_failure(f"git diff failed: {diff_stderr.decode()[:2000]}")
 
-        log_proc = await asyncio.create_subprocess_exec(
-            "git", "-C", tmpdir, "log", "-1", "--format=%s", commit_sha,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        _, log_stdout, _ = await _git(
+            "-C", tmpdir, "log", "-1", "--format=%s", commit_sha, timeout=10
         )
-        log_stdout, _ = await asyncio.wait_for(log_proc.communicate(), timeout=10)
 
         diff_text = diff_stdout.decode(errors="replace")
         if len(diff_text) > _MAX_DIFF_LENGTH:
@@ -77,3 +104,5 @@ async def git_clone_and_diff(repo_url: str, commit_sha: str) -> dict:
         return tool_failure(f"git operation failed: {e}")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        if clone_dir is not None:
+            shutil.rmtree(clone_dir, ignore_errors=True)

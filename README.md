@@ -69,8 +69,8 @@ cvehunter reject CVE-2021-44228 --notes "environment looks unrealistic"
 cvehunter resume CVE-2021-44228
 
 # Start the API + web dashboard (dashboard auto-mounts at /dashboard/)
-uvicorn cvehunter.api.main:app --reload
-# then open http://localhost:8000/dashboard/
+uvicorn cvehunter.api.main:app --host 127.0.0.1 --port 8000
+# then open http://127.0.0.1:8000/dashboard/ and log in (see below)
 ```
 
 ### Web Dashboard
@@ -87,6 +87,20 @@ The dashboard at `/dashboard/` has full parity with the CLI:
 > The dashboard drives all mutations through server-side `/dashboard/actions/*`
 > handlers, so it works even when `CVEHUNTER_API_KEY` is set (which protects the
 > external `/api/v1/*` REST endpoints).
+
+#### Dashboard access control
+
+Because those handlers can launch runs (clone repos, build images, execute
+sandboxed exploits, spend API credit), the dashboard is **always** behind HTTP
+Basic auth:
+
+- credential order: `CVEHUNTER_DASHBOARD_PASSWORD` → `CVEHUNTER_API_KEY` → a
+  random password generated per process and printed to the console at startup
+- username: `CVEHUNTER_DASHBOARD_USER` (default `cvehunter`)
+- `CVEHUNTER_DASHBOARD_AUTH=off` disables auth — only for throwaway local use
+
+Bind it to loopback (`make serve` defaults to `127.0.0.1`); exposing it on a
+public interface hands root-equivalent Docker control to whoever reaches it.
 
 ## Project Structure
 
@@ -118,7 +132,7 @@ cvehunter/
       routes.py        # Authenticated REST API endpoints
       run_service.py   # Auth-free run lifecycle shared by API + dashboard
       database.py      # SQLite run persistence
-    dashboard/         # HTMX + Jinja2 web UI (full CLI parity)
+    dashboard/         # HTMX + Jinja2 web UI (basic-auth protected, vendored assets)
   docs/
     PLAN.md            # Full technical plan
   tests/
@@ -128,12 +142,23 @@ cvehunter/
 ## Requirements
 
 - Python 3.12+
-- Docker (for environment provisioning and exploit sandboxing)
+- Docker Engine **plus the Compose v2 plugin** (`docker compose`). The Builder
+  shells out to `docker compose`; stock `docker.io` packages on Debian/Ubuntu
+  do not include it — install `docker-compose-v2`.
 - API keys:
   - **Anthropic** — required (all model tiers default to Anthropic)
   - **NVD**, **GitHub** — recommended (avoid aggressive rate limits)
   - **DeepSeek**, **Google**, **OpenAI** — optional; only needed if you remap a
     tier to a non-Anthropic provider in `config.py`
+
+### Running against a local gateway
+
+Any endpoint that speaks the Anthropic Messages API can serve the pipeline:
+set `ANTHROPIC_BASE_URL` and, if the gateway serves different model ids, the
+per-tier `CHEAP_MODEL_NAME` / `SMART_MODEL_NAME` / `HEAVY_MODEL_NAME` overrides
+(see `.env.example`). Tier→agent mapping, escalation and cost accounting are
+unchanged, so a local proxy (e.g. an internal DeepSeek relay) runs the whole
+pipeline without touching Anthropic.
 
 ## Safety Notice
 

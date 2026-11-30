@@ -183,3 +183,12 @@
 
 <p><a href="/dashboard/">&larr; Back to Dashboard</a></p>
 {% endblock %}
+
+{% block scripts %}
+<script src="/static/mermaid.min.js"></script>
+<script>
+  if (window.mermaid) {
+    window.mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+  }
+</script>
+{% endblock %}
