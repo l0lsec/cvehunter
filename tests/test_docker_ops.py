@@ -111,3 +111,31 @@ class TestForceInternalNetworks:
         doc = yaml.safe_load(_force_internal_networks(stripped))
         assert "ports" not in doc["services"]["web"]
         assert doc["networks"]["vuln-net"]["internal"] is True
+
+
+def test_query_compose_network_ignores_longer_project_siblings(monkeypatch):
+    """A project name is a prefix of its patched sibling; don't cross them."""
+    from cvehunter.tools import docker_ops
+
+    class Result:
+        returncode = 0
+        stdout = "cvehunter-cve-1-patched-abcd_vuln-net\ncvehunter-cve-1-abcd_vuln-net\n"
+
+    monkeypatch.setattr(docker_ops.subprocess, "run", lambda *a, **k: Result())
+
+    assert (
+        docker_ops._query_compose_network("cvehunter-cve-1-abcd")
+        == "cvehunter-cve-1-abcd_vuln-net"
+    )
+
+
+def test_query_compose_network_falls_back_to_default(monkeypatch):
+    from cvehunter.tools import docker_ops
+
+    class Result:
+        returncode = 0
+        stdout = ""
+
+    monkeypatch.setattr(docker_ops.subprocess, "run", lambda *a, **k: Result())
+
+    assert docker_ops._query_compose_network("proj") == "proj_default"

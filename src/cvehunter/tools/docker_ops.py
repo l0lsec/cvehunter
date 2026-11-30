@@ -190,7 +190,14 @@ def _query_compose_network(project_name: str) -> str:
             capture_output=True, text=True, timeout=10,
         )
         if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip().splitlines()[0]
+            # ``docker network ls --filter name=`` is a substring match, so a
+            # project ``cve-x-abc`` also matches ``cve-x-patched-abc_net``.
+            # Resolve the real network by the compose ``<project>_<network>``
+            # prefix instead of trusting the first line.
+            for name in result.stdout.split():
+                if name.startswith(f"{project_name}_"):
+                    return name
+            return result.stdout.split()[0]
     except Exception:
         pass
     return f"{project_name}_default"
