@@ -756,6 +756,7 @@ The flag location will be: {flag_location}
             )
             # The gate places the same flag in this container before running the
             # negative control, so it must know which container that is.
+            env_spec.patched_project_name = patched_project
             patched_containers = patched_result.get("containers", [])
             if patched_containers:
                 env_spec.patched_container_name = patched_containers[0].get("name", "")

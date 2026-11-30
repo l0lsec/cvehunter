@@ -114,6 +114,9 @@ class EnvironmentSpec(BaseModel):
     # Primary container of the patched environment. The gate needs it to place
     # the same flag there before the negative-control leg (KTD6).
     patched_container_name: str = ""
+    # Compose project of the patched environment; database flag insertion
+    # resolves containers by this label, so it cannot be re-derived from a name.
+    patched_project_name: str = ""
     exploitability_probe: ExploitabilityProbe | None = None
     exploitability_check: ExploitabilityCheck | None = None
     credentials: dict[str, str] = Field(default_factory=dict)
