@@ -149,8 +149,10 @@ Output:
     primitive — do not read it from a path the vulnerability does not expose,
     and do not widen any permission to make it readable;
   - before each response body, print one line ``RESULT <http-status> <path>``
-    (use ``RESULT 0 <step>`` for non-HTTP steps) so the harness can tell a 200
-    from an error page quoting the request;
+    (use ``RESULT 0 <step>`` for non-HTTP steps such as a shell command, and
+    ``RESULT ERR <step>`` when the target could not be contacted at all) so the
+    harness can tell a success from an error page quoting the request, and a
+    dead container from a lab that simply is not vulnerable;
   - exit 0, keep it under ~40 commands/requests, and assume only the Python
     standard library plus ``requests``;
   - ``proves`` is one sentence naming what a passing run demonstrates.
@@ -775,6 +777,22 @@ The flag location will be: {flag_location}
             "patched_image_missing",
             cve_id=cve_package.cve_id,
         )
+
+    # The control leg is only meaningful once the patched service is serving:
+    # a container still booting answers 5xx, which looks exactly like "patched".
+    if env_spec.patched_container_name:
+        patched_probe = _derive_health_check_command(env_spec.compose_yaml)
+        patched_health = await health_check.ainvoke({
+            "container_name": env_spec.patched_container_name,
+            "check_command": patched_probe or "true",
+        })
+        if not patched_health.get("healthy", False):
+            logger.warning(
+                "patched_health_check_inconclusive",
+                cve_id=cve_package.cve_id,
+                container=env_spec.patched_container_name,
+                result=patched_health,
+            )
 
     # Exploitability gate: a healthy, isolated lab can still be un-exploitable
     # because the misconfiguration the CVE needs was never applied. Probe it
