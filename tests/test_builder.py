@@ -522,3 +522,122 @@ class TestExploitabilityGate:
 
         assert result["status"] == "environment_ready"
         assert gate_mock.call_args.args[0].patched_network_name == ""
+
+    async def test_patched_env_rebases_the_dockerfile_for_build_compose(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm
+    ):
+        """A ``build:`` compose carries the version in FROM, not in image:."""
+        env_spec = _env_spec_from_llm()
+        env_spec.compose_yaml = (
+            "services:\n  web:\n    build:\n      context: .\n"
+            "      dockerfile: Dockerfile\n    networks: [vuln-net]\n"
+            "networks:\n  vuln-net:\n    internal: true\n"
+        )
+        env_spec.dockerfile_content = "FROM vuln-img:1.0\nRUN echo hi\n"
+        isolation_ok = {"internal": True, "probe_passed": True, "status": "isolated"}
+        compose_mock = MagicMock(
+            ainvoke=AsyncMock(
+                side_effect=[
+                    {
+                        "status": "running",
+                        "containers": [{"name": "cve-2021-44228-abc-web"}],
+                        "network_name": "cvehunter-cve_2021_44228_vuln-net",
+                    },
+                    {
+                        "network_name": "cvehunter-cve_2021_44228-patched_vuln-net",
+                        "containers": [{"name": "cve-2021-44228-patched-abc-web"}],
+                    },
+                ]
+            )
+        )
+        with (
+            patch(
+                "cvehunter.agents.builder.get_model",
+                return_value=mock_structured_llm(env_spec),
+            ),
+            patch("cvehunter.agents.builder.check_cost_limits", return_value=None),
+            patch("cvehunter.agents.builder.compose_up", compose_mock),
+            patch(
+                "cvehunter.agents.builder.insert_flag",
+                MagicMock(ainvoke=AsyncMock(return_value={"status": "inserted"})),
+            ),
+            patch(
+                "cvehunter.agents.builder.health_check",
+                MagicMock(ainvoke=AsyncMock(return_value={"healthy": True})),
+            ),
+            patch(
+                "cvehunter.agents.builder.verify_network_isolation",
+                AsyncMock(return_value=isolation_ok),
+            ),
+            patch(
+                "cvehunter.agents.builder.run_gate",
+                AsyncMock(return_value=ExploitabilityCheck(status="verified")),
+            ),
+        ):
+            await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        patched_call = compose_mock.ainvoke.call_args_list[1].args[0]
+        assert "FROM patched-img:1.1" in patched_call["dockerfile_content"]
+
+    async def test_identical_patched_env_is_not_built(
+        self, sample_cve_package, sample_exploit_recipe, mock_structured_llm
+    ):
+        """If nothing in the env distinguishes 'patched', skip the control build."""
+        env_spec = _env_spec_from_llm()
+        env_spec.compose_yaml = (
+            "services:\n  web:\n    build:\n      context: .\n"
+            "      dockerfile: Dockerfile\n    networks: [vuln-net]\n"
+            "networks:\n  vuln-net:\n    internal: true\n"
+        )
+        # The Dockerfile never names the vulnerable image (a distro package
+        # install), so there is nothing to re-base and the "patched" build
+        # would be identical to the vulnerable one.
+        env_spec.dockerfile_content = "FROM debian:12\nRUN apt-get update && echo hi\n"
+        env_spec.vulnerable_image = "apache2"
+        env_spec.patched_image = "apache2 patched"
+        isolation_ok = {"internal": True, "probe_passed": True, "status": "isolated"}
+        compose_mock = MagicMock(
+            ainvoke=AsyncMock(
+                return_value={
+                    "status": "running",
+                    "containers": [{"name": "cve-2021-44228-abc-web"}],
+                    "network_name": "cvehunter-cve_2021_44228_vuln-net",
+                }
+            )
+        )
+        with (
+            patch(
+                "cvehunter.agents.builder.get_model",
+                return_value=mock_structured_llm(env_spec),
+            ),
+            patch("cvehunter.agents.builder.check_cost_limits", return_value=None),
+            patch("cvehunter.agents.builder.compose_up", compose_mock),
+            patch(
+                "cvehunter.agents.builder.insert_flag",
+                MagicMock(ainvoke=AsyncMock(return_value={"status": "inserted"})),
+            ),
+            patch(
+                "cvehunter.agents.builder.health_check",
+                MagicMock(ainvoke=AsyncMock(return_value={"healthy": True})),
+            ),
+            patch(
+                "cvehunter.agents.builder.verify_network_isolation",
+                AsyncMock(return_value=isolation_ok),
+            ),
+            patch(
+                "cvehunter.agents.builder.run_gate",
+                AsyncMock(return_value=ExploitabilityCheck(status="verified")),
+            ),
+        ):
+            result = await run_builder({
+                "cve_package": sample_cve_package,
+                "exploit_recipe": sample_exploit_recipe,
+                "total_cost_usd": 0.0,
+            })
+
+        assert compose_mock.ainvoke.call_count == 1
+        assert result["environment"].patched_network_name == ""

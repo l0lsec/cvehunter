@@ -718,16 +718,38 @@ The flag location will be: {flag_location}
     if env_spec.patched_image:
         patched_project = f"cvehunter-{cve_slug}-patched-{run_hash}"
         patched_prefix = f"{cve_slug}-patched-{run_hash}"
+        # Two shapes must be handled: a compose that pins ``image:`` (string
+        # replacement is enough) and one that ``build``s from our Dockerfile
+        # (the version lives in the ``FROM`` line, so the Dockerfile itself has
+        # to be re-based — otherwise the "patched" project rebuilds the
+        # vulnerable image and every negative control captures the flag).
         patched_compose = env_spec.compose_yaml.replace(
             env_spec.vulnerable_image, env_spec.patched_image
         )
+        patched_dockerfile = env_spec.dockerfile_content
+        if patched_dockerfile and env_spec.vulnerable_image:
+            patched_dockerfile = patched_dockerfile.replace(
+                env_spec.vulnerable_image, env_spec.patched_image
+            )
+        patched_distinct = (
+            patched_compose != env_spec.compose_yaml
+            or patched_dockerfile != env_spec.dockerfile_content
+        )
         patched_compose = _strip_host_ports(patched_compose)
-        patched_result = await compose_up.ainvoke({
-            "compose_yaml": patched_compose,
-            "project_name": patched_project,
-            "dockerfile_content": env_spec.dockerfile_content,
-            "name_prefix": patched_prefix,
-        })
+        if patched_distinct:
+            patched_result = await compose_up.ainvoke({
+                "compose_yaml": patched_compose,
+                "project_name": patched_project,
+                "dockerfile_content": patched_dockerfile,
+                "name_prefix": patched_prefix,
+            })
+        else:
+            patched_result = {
+                "error": (
+                    "patched environment would be identical to the vulnerable one "
+                    f"({env_spec.patched_image or 'no patched image'})"
+                )
+            }
         if "error" not in patched_result:
             env_spec.patched_network_name = patched_result.get(
                 "network_name", f"{patched_project}_default"
